@@ -1,4 +1,5 @@
 name: Claude Code Review
+# smoke-test 2026-08-04T13:43Z (safe no-op; close after Claude runs)
 
 # Supported (private base; CLAUDE_CODE_OAUTH_TOKEN from FirneyGroup org secret):
 #   1) Branch → branch on this repo  → pull_request
