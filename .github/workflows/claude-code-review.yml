@@ -1,0 +1,99 @@
+name: Claude Code Review
+
+# Supported (private base; CLAUDE_CODE_OAUTH_TOKEN from FirneyGroup org secret):
+#   1) Branch → branch on this repo  → pull_request
+#   2) Fork → this repo              → pull_request_target (base secrets; no secret on fork)
+#
+# Both events are required: pull_request_target always uses the workflow file on
+# the base branch. pull_request alone cannot read secrets on fork PRs.
+# Job `if` keeps exactly one run (no double review).
+#
+# Fork path: checkout base only; review via gh pr diff (never untrusted head at
+# workspace root with secrets). See anthropics/claude-code-action docs/security.md.
+on:
+  pull_request:
+    types: [opened, synchronize]
+  pull_request_target:
+    types: [opened, synchronize]
+
+jobs:
+  claude-review:
+    # Same-repo → pull_request only. Fork → base → pull_request_target only.
+    # Skip drafts.
+    if: |
+      github.event.pull_request.draft == false && (
+        (github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.fork == false) ||
+        (github.event_name == 'pull_request_target' &&
+          github.event.pull_request.head.repo.fork == true)
+      )
+
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      id-token: write
+
+    concurrency:
+      group: claude-review-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+
+    steps:
+      - name: Require Claude credential (org or repo secret)
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ] && [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::error::Missing CLAUDE_CODE_OAUTH_TOKEN (or ANTHROPIC_API_KEY) for ${{ github.repository }}."
+            echo "Prefer the FirneyGroup org secret CLAUDE_CODE_OAUTH_TOKEN with this repo in its visibility list."
+            echo "Repo Settings → Secrets will not show org secrets, but Actions still receives them when selected."
+            exit 1
+          fi
+
+      - name: Checkout PR head (same-repo)
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Checkout base branch (fork → base)
+        if: ${{ github.event_name == 'pull_request_target' }}
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          ref: ${{ github.event.pull_request.base.ref }}
+
+      - name: Run Claude Code Review
+        id: claude-review
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          prompt: |
+            Please review pull request #${{ github.event.pull_request.number }}
+            (${{ github.event.pull_request.html_url }}).
+
+            Head: `${{ github.event.pull_request.head.repo.full_name }}@${{ github.event.pull_request.head.ref }}`
+            (from fork: ${{ github.event.pull_request.head.repo.fork }}).
+
+            Use `gh pr view ${{ github.event.pull_request.number }}` and
+            `gh pr diff ${{ github.event.pull_request.number }}` for the change
+            set. On a fork PR the workspace is the base branch, not the head.
+
+            Provide feedback on:
+            - Code quality and best practices
+            - Potential bugs or issues
+            - Performance considerations
+            - Security concerns
+            - Test coverage
+
+            Use the repository's CLAUDE.md for guidance on style and conventions
+            when present. Be constructive and helpful in your feedback.
+
+            Use `gh pr comment ${{ github.event.pull_request.number }}` with your
+            Bash tool to leave your review as a comment on the PR.
+
+          claude_args: '--allowed-tools "Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*)"'
