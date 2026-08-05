@@ -96,4 +96,10 @@ jobs:
             Use `gh pr comment ${{ github.event.pull_request.number }}` with your
             Bash tool to leave your review as a comment on the PR.
 
+            COMMENT PREFIX (required on every top-level PR comment body posted via
+            `gh pr comment`): start the body exactly with this line, then a blank
+            line, then the rest of the review. Do not prefix inline review comments.
+
+            ![Claude](https://avatars.githubusercontent.com/in/1236702?s=32&v=4) Claude review:
+
           claude_args: '--allowed-tools "Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*)"'
