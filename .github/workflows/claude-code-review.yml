@@ -40,13 +40,16 @@ jobs:
       cancel-in-progress: true
 
     steps:
+      # Either Claude account is enough: the review steps below try
+      # CLAUDE_CODE_OAUTH_TOKEN first and CLAUDE_CODE_OAUTH_TOKEN_2 as the backup.
       - name: Require Claude credential (org or repo secret)
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_OAUTH_TOKEN_2: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_2 }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
-          if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ] && [ -z "$ANTHROPIC_API_KEY" ]; then
-            echo "::error::Missing CLAUDE_CODE_OAUTH_TOKEN (or ANTHROPIC_API_KEY) for ${{ github.repository }}."
+          if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ] && [ -z "$CLAUDE_CODE_OAUTH_TOKEN_2" ] && [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::error::Missing CLAUDE_CODE_OAUTH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN_2 (or ANTHROPIC_API_KEY) for ${{ github.repository }}."
             echo "Prefer the FirneyGroup org secret CLAUDE_CODE_OAUTH_TOKEN with this repo in its visibility list."
             echo "Repo Settings → Secrets will not show org secrets, but Actions still receives them when selected."
             exit 1
@@ -65,11 +68,56 @@ jobs:
           fetch-depth: 1
           ref: ${{ github.event.pull_request.base.ref }}
 
+      # If the main Claude account (CLAUDE_CODE_OAUTH_TOKEN) is refused, for example
+      # at its usage limit or with an expired token, the next step retries with the
+      # backup account, CLAUDE_CODE_OAUTH_TOKEN_2. The check fails only when both fail.
       - name: Run Claude Code Review
         id: claude-review
+        continue-on-error: true
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          prompt: |
+            Please review pull request #${{ github.event.pull_request.number }}
+            (${{ github.event.pull_request.html_url }}).
+
+            Head: `${{ github.event.pull_request.head.repo.full_name }}@${{ github.event.pull_request.head.ref }}`
+            (from fork: ${{ github.event.pull_request.head.repo.fork }}).
+
+            Use `gh pr view ${{ github.event.pull_request.number }}` and
+            `gh pr diff ${{ github.event.pull_request.number }}` for the change
+            set. On a fork PR the workspace is the base branch, not the head.
+
+            Provide feedback on:
+            - Code quality and best practices
+            - Potential bugs or issues
+            - Performance considerations
+            - Security concerns
+            - Test coverage
+
+            Use the repository's CLAUDE.md for guidance on style and conventions
+            when present. Be constructive and helpful in your feedback.
+
+            Use `gh pr comment ${{ github.event.pull_request.number }}` with your
+            Bash tool to leave your review as a comment on the PR.
+
+            COMMENT PREFIX (required on every top-level PR comment body posted via
+            `gh pr comment`): start the body exactly with this line, then a blank
+            line, then the rest of the review. Do not prefix inline review comments.
+
+            ![Claude](https://avatars.githubusercontent.com/in/1236702?s=32&v=4) Claude review:
+
+          claude_args: '--allowed-tools "Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*)"'
+
+      # Backup Claude account. Runs only when the step above failed.
+      - name: Run Claude Code Review (backup account)
+        id: claude-review-backup
+        if: steps.claude-review.outcome == 'failure'
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_2 }}
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           prompt: |
