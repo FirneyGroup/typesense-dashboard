@@ -1,0 +1,38 @@
+name: Claude Code Review request
+
+# This repository is public, and GitHub blocks pull_request_target in public
+# repositories by default (enforced from 2 Dec 2026; the run annotation reads
+# "GitHub restricts `pull_request_target` on public repositories by default"),
+# so a fork pull request's run of claude-code-review.yml ended in
+# startup_failure. A fork pull request now reaches Claude in two steps:
+#   1. This workflow runs on pull_request from the pull request's own copy of
+#      this file, with no secrets and no token permissions. It checks nothing
+#      out and runs no pull request code. It only records that a fork pull
+#      request wants a review.
+#   2. When it completes, claude-code-review.yml runs on workflow_run from main,
+#      with secrets. It looks the pull request up through the API and reviews
+#      the diff as text.
+# A fork can change this file in its pull request, so claude-code-review.yml
+# trusts nothing from this run except GitHub's own event fields, and checks the
+# pull request again through the API.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  request:
+    # Fork pull requests only; same-repo ones are reviewed on pull_request by
+    # claude-code-review.yml itself. Skip drafts.
+    if: |
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Hand the fork pull request to Claude Code Review
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          echo "Fork pull request #${PR} at ${HEAD_SHA}. Claude Code Review runs on workflow_run once this completes."

@@ -1,45 +1,164 @@
 name: Claude Code Review
 
-# Supported (private base; CLAUDE_CODE_OAUTH_TOKEN from FirneyGroup org secret):
-#   1) Branch → branch on this repo  → pull_request
-#   2) Fork → this repo              → pull_request_target (base secrets; no secret on fork)
+# One automatic review for every pull request, and a manual one on demand:
+#   - Same-repo branch → pull_request (the PR's own workflow file).
+#   - Fork → workflow_run, after claude-code-review-request.yml completes on
+#     the fork's pull_request (this file from main, with base secrets).
+#   - By hand → workflow_dispatch with pr_number (Actions → Claude Code Review →
+#     Run workflow, or `gh workflow run claude-code-review.yml -f pr_number=N`).
 #
-# Both events are required: pull_request_target always uses the workflow file on
-# the base branch. pull_request alone cannot read secrets on fork PRs.
-# Job `if` keeps exactly one run (no double review).
+# Why not pull_request_target: this repository is public, and GitHub blocks
+# that event in public repositories by default (enforced from 2 Dec 2026), so
+# fork runs ended in startup_failure. See claude-code-review-request.yml.
+# The old same-repo check used head.repo.fork, which is always true here
+# because this repository is itself a fork, so same-repo pull requests were
+# never reviewed on pull_request. Comparing head.repo.full_name fixes that.
 #
-# Fork path: checkout base only; review via gh pr diff (never untrusted head at
-# workspace root with secrets). See anthropics/claude-code-action docs/security.md.
+# Security: a fork or manual run checks out the base branch, never the PR head,
+# so no pull request code runs with these secrets. Claude reads the change with
+# `gh pr diff`. A fork run's pull request is looked up through the API and must
+# still have the head commit that ran, and its author must be on the Firney
+# allow-list or have write access. See anthropics/claude-code-action
+# docs/security.md.
 on:
   pull_request:
-    types: [opened, synchronize]
-  pull_request_target:
-    types: [opened, synchronize]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_run:
+    workflows: ["Claude Code Review request"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Pull request number to review"
+        required: true
+        type: string
 
 jobs:
-  claude-review:
-    # Same-repo → pull_request only. Fork → base → pull_request_target only.
-    # Skip drafts.
+  # Finds the pull request to review. Holds no Claude secret.
+  resolve:
+    # Same-repo → pull_request only (draft skipped). Fork → workflow_run only,
+    # after a fork pull request's request run succeeded (drafts never get one).
+    # A manual run reviews the pull request it is given.
     if: |
-      github.event.pull_request.draft == false && (
-        (github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.fork == false) ||
-        (github.event_name == 'pull_request_target' &&
-          github.event.pull_request.head.repo.fork == true)
-      )
-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+        github.event.pull_request.draft == false &&
+        github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name != github.repository)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      number: ${{ steps.pr.outputs.number }}
+      url: ${{ steps.pr.outputs.url }}
+      head_sha: ${{ steps.pr.outputs.head_sha }}
+      head_repo: ${{ steps.pr.outputs.head_repo }}
+      head_ref: ${{ steps.pr.outputs.head_ref }}
+      base_ref: ${{ steps.pr.outputs.base_ref }}
+      fork: ${{ steps.pr.outputs.fork }}
+    steps:
+      - name: Resolve the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+          RUN_HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          RUN_HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          # Keep this list the same as allowed_non_write_users below and in the
+          # other FirneyGroup review and security workflows.
+          TRUSTED_AUTHORS: "marc-firth-firney,jason-firney,nathanabuaku-firney,helenageorgiou-cpu"
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_run" ]; then
+            # workflow_run.pull_requests is empty for fork runs, so find the open
+            # pull request whose head is still the repository and commit that ran.
+            gh api -X GET "repos/${GITHUB_REPOSITORY}/pulls" \
+              -f state=open -f head="${RUN_HEAD_OWNER}:${RUN_HEAD_BRANCH}" -f per_page=100 \
+              > "${RUNNER_TEMP}/pulls.json"
+            PR_NUMBER=$(jq -r --arg sha "${RUN_HEAD_SHA}" --arg repo "${RUN_HEAD_REPO}" \
+              '[.[] | select(.head.sha == $sha and .head.repo.full_name == $repo)] | first | .number // empty' \
+              "${RUNNER_TEMP}/pulls.json")
+            if [ -z "${PR_NUMBER}" ]; then
+              echo "::notice::No open pull request from ${RUN_HEAD_REPO} has head ${RUN_HEAD_SHA} now. A newer commit gets its own run. Nothing to review."
+              exit 0
+            fi
+          fi
+          if [[ ! "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
+            echo "::error::Pull request number '${PR_NUMBER}' is not a number."
+            exit 1
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" > "${RUNNER_TEMP}/pr.json"
+          FORK=$(jq -r --arg repo "${GITHUB_REPOSITORY}" '(.head.repo.full_name // "") != $repo' "${RUNNER_TEMP}/pr.json")
+          AUTHOR=$(jq -r '.user.login' "${RUNNER_TEMP}/pr.json")
+          echo "PR #${PR_NUMBER}: $(jq -r '.state' "${RUNNER_TEMP}/pr.json"), fork=${FORK}, author=${AUTHOR}, event=${GITHUB_EVENT_NAME}, actor=${GITHUB_ACTOR}"
+
+          # This repository is public, so anyone can open a fork pull request.
+          # Only Firney authors (or anyone with write access) get an automatic
+          # review that holds the Claude secrets. A manual run is started by
+          # someone with write access, who vouches for it.
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_run" ]; then
+            TRUSTED=false
+            case ",${TRUSTED_AUTHORS}," in
+              *",${AUTHOR},"*) TRUSTED=true ;;
+            esac
+            if [ "${TRUSTED}" != "true" ]; then
+              PERMISSION=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${AUTHOR}/permission" --jq '.permission' 2>/dev/null) || PERMISSION="none"
+              case "${PERMISSION}" in
+                admin|write) TRUSTED=true ;;
+              esac
+            fi
+            if [ "${TRUSTED}" != "true" ]; then
+              echo "::error::Fork author ${AUTHOR} is not on the Firney allow-list and has no write access. Not running a review that holds secrets. Someone with write access can start one by hand."
+              exit 1
+            fi
+          fi
+
+          {
+            echo "number=$(jq -r '.number' "${RUNNER_TEMP}/pr.json")"
+            echo "url=$(jq -r '.html_url' "${RUNNER_TEMP}/pr.json")"
+            echo "head_sha=$(jq -r '.head.sha' "${RUNNER_TEMP}/pr.json")"
+            echo "head_repo=$(jq -r '.head.repo.full_name // "deleted fork"' "${RUNNER_TEMP}/pr.json")"
+            echo "head_ref=$(jq -r '.head.ref' "${RUNNER_TEMP}/pr.json")"
+            echo "base_ref=$(jq -r '.base.ref' "${RUNNER_TEMP}/pr.json")"
+            echo "fork=${FORK}"
+          } >> "$GITHUB_OUTPUT"
+
+  claude-review:
+    needs: resolve
+    if: needs.resolve.outputs.number != ''
+    runs-on: ubuntu-latest
+    # statuses: write lets a fork run show its result on the pull request,
+    # because a workflow_run check belongs to main, not to the pull request.
     permissions:
       contents: read
       pull-requests: write
       issues: write
       id-token: write
+      statuses: write
 
     concurrency:
-      group: claude-review-${{ github.event.pull_request.number }}
+      group: claude-review-${{ needs.resolve.outputs.number }}
       cancel-in-progress: true
 
     steps:
+      - name: Mark the fork review as pending on the pull request
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ needs.resolve.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
+            -f state=pending -f context="Claude Code Review (fork)" \
+            -f description="Claude is reviewing this commit" \
+            -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > /dev/null
+
       # Either Claude account is enough: the review steps below try
       # CLAUDE_CODE_OAUTH_TOKEN first and CLAUDE_CODE_OAUTH_TOKEN_2 as the backup.
       - name: Require Claude credential (org or repo secret)
@@ -56,17 +175,17 @@ jobs:
           fi
 
       - name: Checkout PR head (same-repo)
-        if: ${{ github.event_name == 'pull_request' }}
+        if: github.event_name == 'pull_request'
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
-      - name: Checkout base branch (fork → base)
-        if: ${{ github.event_name == 'pull_request_target' }}
+      - name: Checkout base branch (fork or manual run → base; never untrusted head)
+        if: github.event_name != 'pull_request'
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
-          ref: ${{ github.event.pull_request.base.ref }}
+          ref: ${{ needs.resolve.outputs.base_ref }}
 
       # If the main Claude account (CLAUDE_CODE_OAUTH_TOKEN) is refused, for example
       # at its usage limit or with an expired token, the next step retries with the
@@ -79,16 +198,28 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          # Since allow_fork_prs went to a "false" default, @v1 skips fork pull
+          # requests and workflow_run events for a fork's run, and the step
+          # still passes, so nothing was reviewed. With "true", a fork run
+          # checks out the base branch only, so the PR's code never runs with
+          # these secrets. The action still refuses actors without write
+          # access, except the Firney authors named in allowed_non_write_users
+          # (they have read or triage here). Keep that list the same as in the
+          # other FirneyGroup review and security workflows. The PR's diff and
+          # text still reach Claude as untrusted input; its tools here are
+          # read-only gh commands plus PR comments.
+          allow_fork_prs: "true"
+          allowed_non_write_users: "marc-firth-firney,jason-firney,nathanabuaku-firney,helenageorgiou-cpu"
           prompt: |
-            Please review pull request #${{ github.event.pull_request.number }}
-            (${{ github.event.pull_request.html_url }}).
+            Please review pull request #${{ needs.resolve.outputs.number }}
+            (${{ needs.resolve.outputs.url }}).
 
-            Head: `${{ github.event.pull_request.head.repo.full_name }}@${{ github.event.pull_request.head.ref }}`
-            (from fork: ${{ github.event.pull_request.head.repo.fork }}).
+            Head: `${{ needs.resolve.outputs.head_repo }}@${{ needs.resolve.outputs.head_ref }}`
+            (from fork: ${{ needs.resolve.outputs.fork }}). On a fork PR or a
+            manual run the workspace is the base branch, not the head.
 
-            Use `gh pr view ${{ github.event.pull_request.number }}` and
-            `gh pr diff ${{ github.event.pull_request.number }}` for the change
-            set. On a fork PR the workspace is the base branch, not the head.
+            Use `gh pr view ${{ needs.resolve.outputs.number }}` and
+            `gh pr diff ${{ needs.resolve.outputs.number }}` for the change set.
 
             Provide feedback on:
             - Code quality and best practices
@@ -100,8 +231,11 @@ jobs:
             Use the repository's CLAUDE.md for guidance on style and conventions
             when present. Be constructive and helpful in your feedback.
 
-            Use `gh pr comment ${{ github.event.pull_request.number }}` with your
-            Bash tool to leave your review as a comment on the PR.
+            Use `gh pr comment ${{ needs.resolve.outputs.number }}` with your
+            Bash tool to leave your review as a comment on the PR. Right after
+            the prefix line below and its blank line, the next line must be
+            exactly `Claude Code Review of head ${{ needs.resolve.outputs.head_sha }}`
+            (a later step looks for that line).
 
             COMMENT PREFIX (required on every top-level PR comment body posted via
             `gh pr comment`): start the body exactly with this line, then a blank
@@ -120,16 +254,19 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_2 }}
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          # Same fork and author settings as the step above.
+          allow_fork_prs: "true"
+          allowed_non_write_users: "marc-firth-firney,jason-firney,nathanabuaku-firney,helenageorgiou-cpu"
           prompt: |
-            Please review pull request #${{ github.event.pull_request.number }}
-            (${{ github.event.pull_request.html_url }}).
+            Please review pull request #${{ needs.resolve.outputs.number }}
+            (${{ needs.resolve.outputs.url }}).
 
-            Head: `${{ github.event.pull_request.head.repo.full_name }}@${{ github.event.pull_request.head.ref }}`
-            (from fork: ${{ github.event.pull_request.head.repo.fork }}).
+            Head: `${{ needs.resolve.outputs.head_repo }}@${{ needs.resolve.outputs.head_ref }}`
+            (from fork: ${{ needs.resolve.outputs.fork }}). On a fork PR or a
+            manual run the workspace is the base branch, not the head.
 
-            Use `gh pr view ${{ github.event.pull_request.number }}` and
-            `gh pr diff ${{ github.event.pull_request.number }}` for the change
-            set. On a fork PR the workspace is the base branch, not the head.
+            Use `gh pr view ${{ needs.resolve.outputs.number }}` and
+            `gh pr diff ${{ needs.resolve.outputs.number }}` for the change set.
 
             Provide feedback on:
             - Code quality and best practices
@@ -141,8 +278,11 @@ jobs:
             Use the repository's CLAUDE.md for guidance on style and conventions
             when present. Be constructive and helpful in your feedback.
 
-            Use `gh pr comment ${{ github.event.pull_request.number }}` with your
-            Bash tool to leave your review as a comment on the PR.
+            Use `gh pr comment ${{ needs.resolve.outputs.number }}` with your
+            Bash tool to leave your review as a comment on the PR. Right after
+            the prefix line below and its blank line, the next line must be
+            exactly `Claude Code Review of head ${{ needs.resolve.outputs.head_sha }}`
+            (a later step looks for that line).
 
             COMMENT PREFIX (required on every top-level PR comment body posted via
             `gh pr comment`): start the body exactly with this line, then a blank
@@ -151,3 +291,60 @@ jobs:
             ![Claude](https://avatars.githubusercontent.com/in/1236702?s=32&v=4) Claude review:
 
           claude_args: '--allowed-tools "Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*)"'
+
+      # A skipped or silent run also ends "success", which is how fork PRs went
+      # unreviewed. Fail unless a new review comment for this head SHA exists.
+      # Both conditions are needed. The author: the review posts with
+      # GITHUB_TOKEN, so it comes from github-actions[bot], and only a workflow
+      # can post as that bot, so the PR author cannot forge a passing comment.
+      # The marker line (set in the prompt) ties the comment to this head SHA.
+      # The marker may sit on any line, after leading #, backticks, * or spaces.
+      - name: Verify Claude left a PR comment
+        if: steps.claude-review.outcome == 'success' || steps.claude-review-backup.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ needs.resolve.outputs.number }}
+          HEAD_SHA: ${{ needs.resolve.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          sleep 8
+          # -s and .[][]: one list whether gh prints one array per page or one
+          # merged array, so COUNT is always a single number.
+          COUNT=$(gh api "repos/${{ github.repository }}/issues/${PR}/comments" --paginate \
+            | jq -s --arg sha "$HEAD_SHA" --arg bot "github-actions[bot]" '[.[][] | select(
+                .user.login == $bot and
+                ((.body // "") | test("(^|\n)[#`* \t]*Claude Code Review of head " + $sha)) and
+                (.created_at | fromdateiso8601) > (now - 1800)
+              )] | length')
+          echo "Recent NEW Claude review comments mentioning head ${HEAD_SHA}: $COUNT"
+          if [ "$COUNT" -lt 1 ]; then
+            echo "::error::Claude Code Review finished without a new PR comment that includes head SHA ${HEAD_SHA}."
+            exit 1
+          fi
+
+      - name: Report the fork review on the pull request
+        if: always() && github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ needs.resolve.outputs.head_sha }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          case "${JOB_STATUS}" in
+            success)
+              STATE=success
+              DESCRIPTION="Claude reviewed this commit"
+              ;;
+            cancelled)
+              STATE=error
+              DESCRIPTION="Review cancelled, for example by a newer commit"
+              ;;
+            *)
+              STATE=failure
+              DESCRIPTION="Review did not finish. Open the run for details"
+              ;;
+          esac
+          gh api "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
+            -f state="${STATE}" -f context="Claude Code Review (fork)" \
+            -f description="${DESCRIPTION}" \
+            -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > /dev/null
