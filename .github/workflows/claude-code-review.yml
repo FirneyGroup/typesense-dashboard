@@ -73,7 +73,7 @@ jobs:
           RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           # Keep this list the same as allowed_non_write_users below and in the
           # other FirneyGroup review and security workflows.
-          TRUSTED_AUTHORS: "marc-firth-firney,jason-firney,nathanabuaku-firney,helenageorgiou-cpu"
+          TRUSTED_AUTHORS: "jason-firney,nathanabuaku-firney,helenageorgiou-cpu,marc-firth-firney,AshleyMaloney"
         run: |
           set -euo pipefail
           if [ "${GITHUB_EVENT_NAME}" = "workflow_run" ]; then
@@ -207,12 +207,12 @@ jobs:
           # checks out the base branch only, so the PR's code never runs with
           # these secrets. The action still refuses actors without write
           # access, except the Firney authors named in allowed_non_write_users
-          # (they have read or triage here). Keep that list the same as in the
+          # (some have only read or triage here). Keep that list the same as in the
           # other FirneyGroup review and security workflows. The PR's diff and
           # text still reach Claude as untrusted input; its tools here are
           # read-only gh commands plus PR comments.
           allow_fork_prs: "true"
-          allowed_non_write_users: "marc-firth-firney,jason-firney,nathanabuaku-firney,helenageorgiou-cpu"
+          allowed_non_write_users: "jason-firney,nathanabuaku-firney,helenageorgiou-cpu,marc-firth-firney,AshleyMaloney"
           prompt: |
             Please review pull request #${{ needs.resolve.outputs.number }}
             (${{ needs.resolve.outputs.url }}).
@@ -277,7 +277,7 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           # Same fork and author settings as the step above.
           allow_fork_prs: "true"
-          allowed_non_write_users: "marc-firth-firney,jason-firney,nathanabuaku-firney,helenageorgiou-cpu"
+          allowed_non_write_users: "jason-firney,nathanabuaku-firney,helenageorgiou-cpu,marc-firth-firney,AshleyMaloney"
           prompt: |
             Please review pull request #${{ needs.resolve.outputs.number }}
             (${{ needs.resolve.outputs.url }}).
