@@ -179,12 +179,14 @@ jobs:
         if: github.event_name == 'pull_request'
         uses: actions/checkout@v4
         with:
+          persist-credentials: false
           fetch-depth: 1
 
       - name: Checkout base branch (fork or manual run → base; never untrusted head)
         if: github.event_name != 'pull_request'
         uses: actions/checkout@v4
         with:
+          persist-credentials: false
           fetch-depth: 1
           ref: ${{ needs.resolve.outputs.base_ref }}
 
@@ -245,6 +247,22 @@ jobs:
             ![Claude](https://avatars.githubusercontent.com/in/1236702?s=32&v=4) Claude review:
 
           claude_args: '--allowed-tools "Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*)"'
+          # Keep Claude's file tools away from the job's credentials. Deny rules win
+          # over allow rules, so a bare Read in --allowedTools cannot lift them.
+          #   /proc: the Claude process environment holds the Claude token and
+          #     GH_TOKEN.
+          #   The runner's temp folder: checkout v6+ keeps its credential file there.
+          #   .git: older action pins write the job token into the origin URL.
+          settings: |
+            {
+              "permissions": {
+                "deny": [
+                  "Read(//proc/**)",
+                  "Read(//home/runner/work/_temp/**)",
+                  "Read(//home/runner/work/**/.git/**)"
+                ]
+              }
+            }
 
       # Backup Claude account. Runs only when the step above failed.
       - name: Run Claude Code Review (backup account)
@@ -292,6 +310,22 @@ jobs:
             ![Claude](https://avatars.githubusercontent.com/in/1236702?s=32&v=4) Claude review:
 
           claude_args: '--allowed-tools "Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*)"'
+          # Keep Claude's file tools away from the job's credentials. Deny rules win
+          # over allow rules, so a bare Read in --allowedTools cannot lift them.
+          #   /proc: the Claude process environment holds the Claude token and
+          #     GH_TOKEN.
+          #   The runner's temp folder: checkout v6+ keeps its credential file there.
+          #   .git: older action pins write the job token into the origin URL.
+          settings: |
+            {
+              "permissions": {
+                "deny": [
+                  "Read(//proc/**)",
+                  "Read(//home/runner/work/_temp/**)",
+                  "Read(//home/runner/work/**/.git/**)"
+                ]
+              }
+            }
 
       # A skipped or silent run also ends "success", which is how fork PRs went
       # unreviewed. Fail unless a new review comment for this head SHA exists.
