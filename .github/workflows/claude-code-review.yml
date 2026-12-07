@@ -247,23 +247,21 @@ jobs:
             ![Claude](https://avatars.githubusercontent.com/in/1236702?s=32&v=4) Claude review:
 
           claude_args: '--allowed-tools "Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*)"'
-          # Keep Claude's file tools away from the job's credentials. Deny rules win
-          # over allow rules, so a bare Read in --allowedTools cannot lift them.
+          # Keep Claude away from the job's credentials. Claude Code applies these Read
+          # deny rules to its file tools and, through its sandbox, to Bash commands such
+          # as gh and git. Deny rules win over allow rules.
           #   /proc: the Claude process environment holds the Claude token and
           #     GH_TOKEN.
           #   The runner's temp folder: checkout v6+ keeps its credential file there.
-          #   .git: older action pins write the job token into the origin URL.
-          #   gh --body-file / -F: gh would read a file into a comment, and gh's own
-          #     environment holds GH_TOKEN.
+          # Do not deny .git: gh and git need it to find the repository. With
+          # allowed_non_write_users set, the action keeps the job token out of
+          # .git/config, and a credential helper reads GH_TOKEN instead.
           settings: |
             {
               "permissions": {
                 "deny": [
                   "Read(//proc/**)",
-                  "Read(//home/runner/work/_temp/**)",
-                  "Read(//home/runner/work/**/.git/**)",
-                  "Bash(gh * --body-file*)",
-                  "Bash(gh * -F*)"
+                  "Read(//home/runner/work/_temp/**)"
                 ]
               }
             }
@@ -314,23 +312,21 @@ jobs:
             ![Claude](https://avatars.githubusercontent.com/in/1236702?s=32&v=4) Claude review:
 
           claude_args: '--allowed-tools "Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*)"'
-          # Keep Claude's file tools away from the job's credentials. Deny rules win
-          # over allow rules, so a bare Read in --allowedTools cannot lift them.
+          # Keep Claude away from the job's credentials. Claude Code applies these Read
+          # deny rules to its file tools and, through its sandbox, to Bash commands such
+          # as gh and git. Deny rules win over allow rules.
           #   /proc: the Claude process environment holds the Claude token and
           #     GH_TOKEN.
           #   The runner's temp folder: checkout v6+ keeps its credential file there.
-          #   .git: older action pins write the job token into the origin URL.
-          #   gh --body-file / -F: gh would read a file into a comment, and gh's own
-          #     environment holds GH_TOKEN.
+          # Do not deny .git: gh and git need it to find the repository. With
+          # allowed_non_write_users set, the action keeps the job token out of
+          # .git/config, and a credential helper reads GH_TOKEN instead.
           settings: |
             {
               "permissions": {
                 "deny": [
                   "Read(//proc/**)",
-                  "Read(//home/runner/work/_temp/**)",
-                  "Read(//home/runner/work/**/.git/**)",
-                  "Bash(gh * --body-file*)",
-                  "Bash(gh * -F*)"
+                  "Read(//home/runner/work/_temp/**)"
                 ]
               }
             }
