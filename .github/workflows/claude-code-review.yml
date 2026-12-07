@@ -253,13 +253,17 @@ jobs:
           #     GH_TOKEN.
           #   The runner's temp folder: checkout v6+ keeps its credential file there.
           #   .git: older action pins write the job token into the origin URL.
+          #   gh --body-file / -F: gh would read a file into a comment, and gh's own
+          #     environment holds GH_TOKEN.
           settings: |
             {
               "permissions": {
                 "deny": [
                   "Read(//proc/**)",
                   "Read(//home/runner/work/_temp/**)",
-                  "Read(//home/runner/work/**/.git/**)"
+                  "Read(//home/runner/work/**/.git/**)",
+                  "Bash(gh * --body-file*)",
+                  "Bash(gh * -F*)"
                 ]
               }
             }
@@ -316,13 +320,17 @@ jobs:
           #     GH_TOKEN.
           #   The runner's temp folder: checkout v6+ keeps its credential file there.
           #   .git: older action pins write the job token into the origin URL.
+          #   gh --body-file / -F: gh would read a file into a comment, and gh's own
+          #     environment holds GH_TOKEN.
           settings: |
             {
               "permissions": {
                 "deny": [
                   "Read(//proc/**)",
                   "Read(//home/runner/work/_temp/**)",
-                  "Read(//home/runner/work/**/.git/**)"
+                  "Read(//home/runner/work/**/.git/**)",
+                  "Bash(gh * --body-file*)",
+                  "Bash(gh * -F*)"
                 ]
               }
             }
